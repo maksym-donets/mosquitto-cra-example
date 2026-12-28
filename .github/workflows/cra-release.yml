@@ -1,0 +1,83 @@
+name: CRA release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  PRODUCT_NAME: 'Eclipse Mosquitto'
+  DOCKERFILE: 'docker/2.1-alpine/Dockerfile'
+  BUILD_CONTEXT: 'docker/2.1-alpine'
+  VERSION_CMD: 'mosquitto -h | head -n 1'
+  SYFT_IMAGE: anchore/syft:v1.58.0
+  OSV_IMAGE: ghcr.io/google/osv-scanner:v2.8.0
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Release tag and version
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"; VERSION="${VERSION%%-*}"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Build the release image
+        run: |
+          docker build -f "$DOCKERFILE" -t "product:$TAG" "$BUILD_CONTEXT"
+          echo "DIGEST=$(docker image inspect --format '{{.Id}}' "product:$TAG")" >> "$GITHUB_ENV"
+
+      - name: RC1 version matches the release
+        run: |
+          out="$(docker run --rm --entrypoint sh "product:$TAG" -c "$VERSION_CMD")"
+          echo "$out"
+          if ! echo "$out" | grep -qF "$VERSION"; then
+            echo "RC1 failed: the image reports '$out', the release is $VERSION"
+            exit 1
+          fi
+
+      - name: SBOM (CycloneDX)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/out" "$SYFT_IMAGE" scan "docker:product:$TAG" --source-name "$PRODUCT_NAME" --source-version "$VERSION" -o cyclonedx-json=/out/sbom.cdx.json
+
+      - name: RC2 SBOM bound to the release
+        run: node .cra/scripts/sbom-check.mjs sbom.cdx.json "$PRODUCT_NAME" "$VERSION"
+
+      - name: Vulnerability scan (OSV)
+        run: |
+          set +e
+          docker run --rm -v "$PWD:/work" "$OSV_IMAGE" scan source -L /work/sbom.cdx.json --format json > osv.json
+          code=$?
+          set -e
+          if [ "$code" -gt 1 ]; then exit "$code"; fi
+
+      - name: RC3 every finding has a VEX statement
+        run: node .cra/scripts/vex-gate.mjs osv.json .cra/vex
+
+      - name: Publish the release evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" sbom.cdx.json osv.json .cra/vex/*.openvex.json --clobber
+          else
+            gh release create "$TAG" sbom.cdx.json osv.json .cra/vex/*.openvex.json --target "$GITHUB_SHA" --title "$PRODUCT_NAME $TAG" --notes "SBOM (CycloneDX), vulnerability scan and VEX for this release. Release checks RC1-RC3 passed in $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. Image $DIGEST."
+          fi
