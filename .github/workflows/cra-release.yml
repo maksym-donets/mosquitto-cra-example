@@ -11,39 +11,56 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   PRODUCT_NAME: 'Eclipse Mosquitto'
   DOCKERFILE: 'docker/2.1-alpine/Dockerfile'
   BUILD_CONTEXT: 'docker/2.1-alpine'
   VERSION_CMD: 'mosquitto -h | head -n 1'
-  SYFT_IMAGE: anchore/syft:v1.58.0
-  OSV_IMAGE: ghcr.io/google/osv-scanner:v2.8.0
+  SYFT_IMAGE: anchore/syft:v1.58.0@sha256:1be4f32a53fdf0e20751603b88a26853044648089a017cc5cad7f5778a9fda03
+  OSV_IMAGE: ghcr.io/google/osv-scanner:v2.8.0@sha256:ac5adadd5ad1bedcb2b09b68f7955084237754dbcc2cb77220fdb05d3d71cb7e
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      sha: ${{ steps.meta.outputs.sha }}
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
       - name: Release tag and version
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
+          if [[ ! "$INPUT_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "The release tag must look like v1.2.3 or v1.2.3-suffix"
+            exit 1
+          fi
+          TAG="$INPUT_TAG"
           VERSION="${TAG#v}"; VERSION="${VERSION%%-*}"
+          SHA="$(git rev-parse HEAD)"
           echo "TAG=$TAG" >> "$GITHUB_ENV"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
       - name: Build the release image
+        id: build
         run: |
           docker build -f "$DOCKERFILE" -t "product:$TAG" "$BUILD_CONTEXT"
-          echo "DIGEST=$(docker image inspect --format '{{.Id}}' "product:$TAG")" >> "$GITHUB_ENV"
+          echo "digest=$(docker image inspect --format '{{.Id}}' "product:$TAG")" >> "$GITHUB_OUTPUT"
 
       - name: RC1 version matches the release
         run: |
@@ -54,30 +71,61 @@ jobs:
             exit 1
           fi
 
+      # The scanner reads a saved copy of the image: no Docker socket, no network.
       - name: SBOM (CycloneDX)
         run: |
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/out" "$SYFT_IMAGE" scan "docker:product:$TAG" --source-name "$PRODUCT_NAME" --source-version "$VERSION" -o cyclonedx-json=/out/sbom.cdx.json
+          mkdir -p "$RUNNER_TEMP/scan" evidence
+          docker save "product:$TAG" -o "$RUNNER_TEMP/scan/image.tar"
+          docker run --rm --network none -e SYFT_CHECK_FOR_APP_UPDATE=false -v "$RUNNER_TEMP/scan:/scan:ro" -v "$PWD/evidence:/out" "$SYFT_IMAGE" scan docker-archive:/scan/image.tar --source-name "$PRODUCT_NAME" --source-version "$VERSION" -o cyclonedx-json=/out/sbom.cdx.json
 
       - name: RC2 SBOM bound to the release
-        run: node .cra/scripts/sbom-check.mjs sbom.cdx.json "$PRODUCT_NAME" "$VERSION"
+        run: node .cra/scripts/sbom-check.mjs evidence/sbom.cdx.json "$PRODUCT_NAME" "$VERSION"
 
       - name: Vulnerability scan (OSV)
         run: |
           set +e
-          docker run --rm -v "$PWD:/work" "$OSV_IMAGE" scan source -L /work/sbom.cdx.json --format json > osv.json
+          docker run --rm -v "$PWD/evidence:/work:ro" "$OSV_IMAGE" scan source -L /work/sbom.cdx.json --format json > evidence/osv.json
           code=$?
           set -e
           if [ "$code" -gt 1 ]; then exit "$code"; fi
 
       - name: RC3 every finding has a VEX statement
-        run: node .cra/scripts/vex-gate.mjs osv.json .cra/vex
+        run: node .cra/scripts/vex-gate.mjs evidence/osv.json .cra/vex
+
+      - name: Keep the evidence
+        run: cp .cra/vex/*.openvex.json evidence/
+
+      - name: Upload the evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cra-evidence
+          path: evidence/
+          if-no-files-found: error
+
+  # Only a pushed tag publishes; a manual run stops after the checks.
+  publish:
+    needs: release
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download the evidence
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cra-evidence
+          path: evidence
 
       - name: Publish the release evidence
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release.outputs.tag }}
+          SHA: ${{ needs.release.outputs.sha }}
+          DIGEST: ${{ needs.release.outputs.digest }}
         run: |
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release upload "$TAG" sbom.cdx.json osv.json .cra/vex/*.openvex.json --clobber
-          else
-            gh release create "$TAG" sbom.cdx.json osv.json .cra/vex/*.openvex.json --target "$GITHUB_SHA" --title "$PRODUCT_NAME $TAG" --notes "SBOM (CycloneDX), vulnerability scan and VEX for this release. Release checks RC1-RC3 passed in $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. Image $DIGEST."
+          if [ "$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)" != "$SHA" ]; then
+            echo "The tag $TAG no longer points at the checked commit $SHA"
+            exit 1
           fi
+          gh release create "$TAG" evidence/sbom.cdx.json evidence/osv.json evidence/*.openvex.json --verify-tag --title "$PRODUCT_NAME $TAG" --notes "SBOM (CycloneDX), vulnerability scan and VEX for this release. Release checks RC1-RC3 passed in $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. Image $DIGEST."
