@@ -1,0 +1,46 @@
+{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "@id": "https://github.com/maksym-donets/mosquitto-cra-example/releases/tag/v2.1.4-cra.1#vex",
+  "author": "Max Donets (example)",
+  "timestamp": "2026-12-28T22:50:00Z",
+  "version": 1,
+  "statements": [
+    {
+      "vulnerability": { "name": "ALPINE-CVE-2025-60876", "aliases": ["CVE-2025-60876"] },
+      "products": [{ "@id": "pkg:github/maksym-donets/mosquitto-cra-example@v2.1.4-cra.1" }],
+      "status": "under_investigation",
+      "status_notes": "busybox 1.37.0-r31 from the Alpine 3.24 base image is installed. To check: whether anything in the image calls wget with a URL that others can influence. Alpine 3.24 fixes it in busybox 1.37.0-r35. Next step: rebuild the image with that package and scan it again."
+    },
+    {
+      "vulnerability": { "name": "ALPINE-CVE-2026-124747", "aliases": ["CVE-2026-124747"] },
+      "products": [{ "@id": "pkg:github/maksym-donets/mosquitto-cra-example@v2.1.4-cra.1" }],
+      "status": "under_investigation",
+      "status_notes": "busybox 1.37.0-r31 from the Alpine 3.24 base image is installed. To check: whether anything in the image resumes an FTP download with wget. Alpine 3.24 fixes it in busybox 1.37.0-r35. Next step: rebuild the image with that package and scan it again."
+    },
+    {
+      "vulnerability": { "name": "ALPINE-CVE-2026-140044", "aliases": ["CVE-2026-140044"] },
+      "products": [{ "@id": "pkg:github/maksym-donets/mosquitto-cra-example@v2.1.4-cra.1" }],
+      "status": "not_affected",
+      "justification": "component_not_present",
+      "impact_statement": "Command: `apk info -e busybox-extras-openrc` Output: ``"
+    },
+    {
+      "vulnerability": { "name": "ALPINE-CVE-2026-38753", "aliases": ["CVE-2026-38753"] },
+      "products": [{ "@id": "pkg:github/maksym-donets/mosquitto-cra-example@v2.1.4-cra.1" }],
+      "status": "under_investigation",
+      "status_notes": "busybox 1.37.0-r31 from the Alpine 3.24 base image is installed. To check: whether anything in the image runs an awk script that others can influence. Alpine 3.24 fixes it in busybox 1.37.0-r34. Next step: rebuild the image with that package and scan it again."
+    },
+    {
+      "vulnerability": { "name": "ALPINE-CVE-2026-38754", "aliases": ["CVE-2026-38754"] },
+      "products": [{ "@id": "pkg:github/maksym-donets/mosquitto-cra-example@v2.1.4-cra.1" }],
+      "status": "under_investigation",
+      "status_notes": "busybox 1.37.0-r31 from the Alpine 3.24 base image is installed. To check: whether the entrypoint script, which runs in ash, can reach the affected function with input that others control. Alpine 3.24 fixes it in busybox 1.37.0-r33. Next step: rebuild the image with that package and scan it again."
+    },
+    {
+      "vulnerability": { "name": "ALPINE-CVE-2026-38755", "aliases": ["CVE-2026-38755"] },
+      "products": [{ "@id": "pkg:github/maksym-donets/mosquitto-cra-example@v2.1.4-cra.1" }],
+      "status": "under_investigation",
+      "status_notes": "busybox 1.37.0-r31 from the Alpine 3.24 base image is installed. To check: whether the entrypoint script, which runs in ash, can reach the affected function with input that others control. Alpine 3.24 fixes it in busybox 1.37.0-r35. Next step: rebuild the image with that package and scan it again."
+    }
+  ]
+}
